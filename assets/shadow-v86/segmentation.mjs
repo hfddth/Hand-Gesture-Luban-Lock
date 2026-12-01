@@ -8,7 +8,7 @@ export function createShadowSegmenter({width:W=640,height:H=480}={}){
  let observedHands=0,geometry=null,recoveredPixels=0,wristCuts=[],observedBounds=[];
  const guideCanvas=document.createElement('canvas');guideCanvas.width=W;guideCanvas.height=H;const guideCtx=guideCanvas.getContext('2d',{willReadFrequently:true});
  let background=null,lastPixels=null,handColors=[],handGuideCount=0,handStamp=0,hasRoi=false,roi={x:0,y:0,w:W,h:H},exclusions=[],bgAcc=null,bgLumSq=null,bgCount=0,calibrateStart=null;
- const guideValid=()=>options.guided&&handGuideCount>0&&performance.now()-handStamp<450;
+ const guideValid=()=>options.guided&&handGuideCount>0&&performance.now()-handStamp<(observedHands?450:200);
  const roiValid=(x,y)=>!hasRoi||(x>=roi.x&&x<roi.x+roi.w&&y>=roi.y&&y<roi.y+roi.h);
  function resetSeg(){stable.fill(0);cleanMask.fill(0);rawMask.fill(0);denoiseMask.fill(0);scratch.fill(0);}
  function invalidate(){background=null;bgAcc=null;bgLumSq=null;bgCount=0;calibrateStart=null;resetSeg();}
@@ -25,24 +25,57 @@ export function createShadowSegmenter({width:W=640,height:H=480}={}){
 function rgbToChroma(r,g,b){return [128-.168736*r-.331264*g+.5*b,128+.5*r-.418688*g-.081312*b];}
 function handPixelColor(pxArr,x,y){
  const X=Math.max(0,Math.min(W-1,Math.round(x))),Y=Math.max(0,Math.min(H-1,Math.round(y))),q=(Y*W+X)*4;
- return rgbToChroma(pxArr[q],pxArr[q+1],pxArr[q+2]);
+ const [r,g,b]=[pxArr[q],pxArr[q+1],pxArr[q+2]];
+ return [...rgbToChroma(r,g,b),.299*r+.587*g+.114*b];
 }
 let trackedHands=[];
+let missingHands=[];
 const handBounds=p=>({x0:Math.min(...p.map(v=>v.x)),x1:Math.max(...p.map(v=>v.x)),y0:Math.min(...p.map(v=>v.y)),y1:Math.max(...p.map(v=>v.y))});
+const insideHandBounds=(x,y,b,pad)=>x>=b.x0-pad&&x<=b.x1+pad&&y>=b.y0-pad&&y<=b.y1+pad;
 function updateHandGuide(landmarks,sourcePixels=null){
  landmarks=landmarks.filter(p=>p?.length>=21&&p.every(v=>Number.isFinite(v.x)&&Number.isFinite(v.y)));
  const now=performance.now(),used=new Set();observedHands=landmarks.length;
+ // A single empty result can occur during a two-hand overlap. Keep the
+ // previous guide briefly without refreshing its expiry.
+ if(!observedHands)return;
  const current=landmarks.map(points=>{
   const center=points[9];let best=-1,distance=100;
   trackedHands.forEach((t,i)=>{if(used.has(i))return;const d=Math.hypot(t.points[9].x-center.x,t.points[9].y-center.y);if(d<distance){best=i;distance=d;}});
-  const delta=best>=0?[center.x-trackedHands[best].points[9].x,center.y-trackedHands[best].points[9].y]:[0,0];
-  if(best>=0)used.add(best);return {points,seen:now,supported:now,delta};
+  const previous=trackedHands[best];
+  const lastCenter=previous?.center||center;
+  const delta=[center.x-lastCenter.x,center.y-lastCenter.y];
+  if(previous)used.add(best);
+  const pixels=sourcePixels||lastPixels;
+  let color=previous?.color;
+  if(pixels){
+   const wrist=points[0],samples=[];
+   for(const t of [.38,.55,.70])for(const idx of [5,9,13]){
+    const p=points[idx];
+    samples.push(handPixelColor(pixels,wrist.x+(p.x-wrist.x)*t,wrist.y+(p.y-wrist.y)*t));
+   }
+   // Median sampling avoids shifting the hand colour when a few palm
+   // landmarks briefly lie on the background.
+   color=[0,1,2].map(channel=>samples.map(sample=>sample[channel]).sort((a,b)=>a-b)[4]);
+  }
+  if(previous&&now-previous.seen<250){
+   points=points.map((p,i)=>{
+    const old=previous.points[i],distance=Math.hypot(p.x-old.x,p.y-old.y);
+    const weight=Math.min(1,.5+distance/36);
+    return {x:old.x+(p.x-old.x)*weight,y:old.y+(p.y-old.y)*weight};
+   });
+  }
+  return {points,center,color,seen:now,supported:now,delta};
  });
  observedBounds=current.map(t=>handBounds(t.points));
  const motion=current.length===1?current[0].delta:[0,0];
- const history=trackedHands.filter((t,i)=>!used.has(i)&&now-Math.max(t.seen,t.supported||0)<1800).map(t=>Math.hypot(...motion)<45?{...t,points:t.points.map(p=>({...p,x:p.x+motion[0],y:p.y+motion[1]}))}:t);
+ const history=trackedHands.filter((t,i)=>!used.has(i)&&now-Math.max(t.seen,t.supported||0)<1800).map(t=>{
+  if(Math.hypot(...motion)>=45)return t;
+  const [dx,dy]=motion;
+  return {...t,center:{x:t.center.x+dx,y:t.center.y+dy},points:t.points.map(p=>({x:p.x+dx,y:p.y+dy}))};
+ });
  const overlap=(a,b)=>a.x0<b.x1+14&&a.x1>b.x0-14&&a.y0<b.y1+14&&a.y1>b.y0-14;
  const nearby=history.filter(t=>current.some(c=>overlap(handBounds(t.points),handBounds(c.points))));
+ missingHands=nearby.map(track=>({track,bounds:handBounds(track.points),evidence:0}));
  const retained=nearby.filter(t=>now-t.seen<280).slice(0,2-current.length);
  trackedHands=[...current,...nearby].slice(0,2);
  landmarks=[...current,...retained].map(t=>t.points);
@@ -58,9 +91,6 @@ function updateHandGuide(landmarks,sourcePixels=null){
  geometry=current.length?{span:spans.length===2?(spans[0]+spans[1])/2:spans[0],cx:centers.reduce((s,p)=>s+p.x,0)/centers.length,cy:centers.reduce((s,p)=>s+p.y,0)/centers.length,observedHands:current.length,recoveredHands:retained.length,stamp:now,clipped:current.some(t=>t.points.some(p=>!roiValid(p.x,p.y)))}:null;
  guideCtx.clearRect(0,0,W,H);guideCtx.fillStyle='#fff';guideCtx.strokeStyle='#fff';
  guideCtx.lineJoin='round';guideCtx.lineCap='round';
- const samples=[];
- const observedPoints=new Set(current.map(t=>t.points));
- const pixels=sourcePixels||lastPixels;
  for(const p of landmarks){
   const span=Math.max(24,Math.hypot(p[5].x-p[17].x,p[5].y-p[17].y));
   // Hand-area prior only: never draw this prior as the final silhouette.
@@ -73,16 +103,8 @@ function updateHandGuide(landmarks,sourcePixels=null){
    guideCtx.lineTo(p[b].x,p[b].y);guideCtx.lineTo(p[c].x,p[c].y);guideCtx.lineTo(p[d].x,p[d].y);
    guideCtx.lineWidth=Math.max(5,span*(a===1?.28:.23)+2);guideCtx.stroke();
   }
-  if(pixels&&observedPoints.has(p)){
-   let cb=0,cr=0,count=0;
-   for(const t of [.32,.5,.68])for(const idx of [5,9,13]){
-    const x=p[0].x*(1-t)+p[idx].x*t,y=p[0].y*(1-t)+p[idx].y*t;
-    const c=handPixelColor(pixels,x,y);cb+=c[0];cr+=c[1];count++;
-   }
-   if(count){const middle=p[9],wrist=p[0],q=(Math.max(0,Math.min(H-1,Math.round((middle.y+wrist.y)/2)))*W+Math.max(0,Math.min(W-1,Math.round((middle.x+wrist.x)/2))))*4;samples.push([cb/count,cr/count,.299*pixels[q]+.587*pixels[q+1]+.114*pixels[q+2]]);}
-  }
  }
- handColors=samples;
+ handColors=current.map(t=>t.color).filter(Boolean);
  const a=guideCtx.getImageData(0,0,W,H).data;
  for(let i=0,q=3;i<N;i++,q+=4)handGuide[i]=a[q]>10?1:0;
  // A known opposite hand's fingers may cross the other wrist cut. This prior
@@ -123,6 +145,13 @@ function difference(framePixels,threshold,useRoi,r){
      if(difference<skinRange)skin=true;
      if(difference<edgeRange&&(!Number.isFinite(sampleLum)||Math.abs(lum-sampleLum)<42)){edge=true;break;}
     }
+    for(const {track,bounds} of missingHands){
+     if(!track.color||!insideHandBounds(x,y,bounds,12))continue;
+     const [sampleCb,sampleCr,sampleLum]=track.color;
+     const distance=Math.max(Math.abs(cb-sampleCb),Math.abs(cr-sampleCr));
+     if(distance<skinRange&&Math.abs(lum-sampleLum)<42)skin=true;
+     if(distance<edgeRange&&Math.abs(lum-sampleLum)<42){edge=true;break;}
+    }
     rawMask[pos]=handGuide[pos]&&(changed||skin)?1:0;
     if(edge){
      const blocked=!protectedGuide[pos]&&wristCuts.some(w=>{
@@ -138,7 +167,8 @@ function difference(framePixels,threshold,useRoi,r){
 // Grow actual connected hand-colour pixels, not the landmark skeleton. Reject
 // components that flood the search boundary (uniform torso/background colours).
 function recoverVisiblePixels(){
- visited.fill(0);let beyondObserved=0;
+ visited.fill(0);
+ for(const hand of missingHands)hand.evidence=0;
  for(let start=0;start<N;start++){
   if(!rawMask[start]||!candidates[start]||visited[start])continue;
   let head=0,tail=1,boundary=false;queue[0]=start;visited[start]=1;
@@ -151,16 +181,23 @@ function recoverVisiblePixels(){
    }
   }
   if(boundary)continue;
-  let evidence=0;
-  for(let i=0;i<tail;i++){const k=queue[i],x=k%W,y=(k/W)|0;if(!rawMask[k])recoveredPixels++;rawMask[k]=supportMask[k]=1;
-   if(observedBounds.every(b=>x<b.x0-10||x>b.x1+10||y<b.y0-10||y>b.y1+10))evidence++;
+  // Without an overlapping tracked hand, discard large expansions into
+  // connected, similarly coloured objects or body areas.
+  if(!missingHands.length){
+   let seeds=0;
+   for(let i=0;i<tail;i++)seeds+=rawMask[queue[i]];
+   if(tail-seeds>seeds*.65)continue;
   }
-  // Renew only the search boundary/wrist cut while real protruding pixels remain;
-  // never renew the missing skeleton or paint a hidden hand from its old pose.
-  beyondObserved+=evidence;
-  if(evidence>120)for(const t of trackedHands)if(t.seen<performance.now())t.supported=performance.now();
+  for(let i=0;i<tail;i++){const k=queue[i],x=k%W,y=(k/W)|0;if(!rawMask[k])recoveredPixels++;rawMask[k]=supportMask[k]=1;
+   if(!protectedGuide[k]||observedBounds.some(b=>insideHandBounds(x,y,b,10)))continue;
+   for(const hand of missingHands)if(insideHandBounds(x,y,hand.bounds,8))hand.evidence++;
+  }
  }
- if(geometry&&beyondObserved>120&&observedHands===1&&trackedHands.some(t=>t.seen<geometry.stamp))geometry.recoveredHands=Math.max(1,geometry.recoveredHands);
+ const now=performance.now();
+ for(const hand of missingHands)if(hand.evidence>100){
+  hand.track.supported=now;
+  if(geometry&&observedHands===1)geometry.recoveredHands=1;
+ }
 }
 // 2. Small-neighborhood majority filter. Unlike heavy morphology, this keeps
 //    thin fingertips and the white gaps between the fingers.
@@ -248,6 +285,8 @@ function segment(framePixels,config){
 
  function process(pixels){lastPixels=pixels;const result=segment(pixels,{...options,useRoi:hasRoi,roi});return {...result,mask:cleanMask,guided:guideValid()};}
  function project(size=128,zoom=1,offset={}){const out=new Uint8Array(size*size),side=Math.max(W,H),cx=W/2,cy=H/2;for(let y=0;y<size;y++)for(let x=0;x<size;x++){const sx=Math.floor(cx+(x+.5-size/2-(offset.offsetX||0))*side/size/zoom),sy=Math.floor(cy+(y+.5-size/2-(offset.offsetY||0))*side/size/zoom);if(sx>=0&&sy>=0&&sx<W&&sy<H&&roiValid(sx,sy))out[y*size+x]=cleanMask[sy*W+sx]||cleanMask[sy*W+Math.max(0,sx-2)]||cleanMask[sy*W+Math.min(W-1,sx+2)]||cleanMask[Math.max(0,sy-2)*W+sx]||cleanMask[Math.min(H-1,sy+2)*W+sx];}return out;}
- return {width:W,height:H,options,process,project,beginCalibration,sample,invalidate,setRoi,setExclusions,updateHandGuide,clearGuide(){geometry=null;observedHands=0;wristCuts=[];trackedHands=[];handGuideCount=0;handGuide.fill(0);},setPixels(pixels){lastPixels=pixels;},reset:resetSeg,snapshot:()=>({ready:!!background||guideValid(),backgroundReady:!!background,calibrating:calibrateStart!==null,roi:{...roi},exclusions:exclusions.map(r=>({...r})),guided:guideValid(),hands:guideValid()?handGuideCount:0,observedHands:guideValid()?observedHands:0,recoveredPixels:guideValid()?recoveredPixels:0,geometry:guideValid()?geometry:null}),
+ return {width:W,height:H,options,process,project,beginCalibration,sample,invalidate,setRoi,setExclusions,updateHandGuide,clearGuide(){geometry=null;observedHands=0;wristCuts=[];trackedHands=[];missingHands=[];handGuideCount=0;handGuide.fill(0);},setPixels(pixels){lastPixels=pixels;},reset:resetSeg,snapshot:()=>({ready:!!background||guideValid(),backgroundReady:!!background,calibrating:calibrateStart!==null,roi:{...roi},exclusions:exclusions.map(r=>({...r})),guided:guideValid(),hands:guideValid()?handGuideCount:0,observedHands:guideValid()?observedHands:0,recoveredPixels:guideValid()?recoveredPixels:0,geometry:guideValid()?geometry:null}),
  setBackground(rgb){if(rgb.length!==N*3)throw Error('Invalid background');background=new Uint8Array(rgb);bgNoise.fill(0);calibrateStart=null;resetSeg();},setGuide(mask,colors=[]){if(mask.length!==N)throw Error('Invalid guide');handGuide.set(mask);handColors=colors;handGuideCount=1;handStamp=performance.now();}};
 }
+
+

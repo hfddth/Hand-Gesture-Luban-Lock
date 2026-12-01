@@ -1,4 +1,4 @@
-import {createShadowSegmenter} from './segmentation.mjs?v=108';
+import {createShadowSegmenter} from './segmentation.mjs?v=109';
 function timed(promise,ms,message){let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(message)),ms);})]).finally(()=>clearTimeout(timer));}
 
 const HANDS=new URL('../../vendor/mediapipe/hands/',import.meta.url).href;
@@ -88,8 +88,10 @@ export class ShadowCamera{
    else if(snapshot.ready||this.segmenter.options.guided){
     const result=this.segmenter.process(this.pixels);
     const projected=this.segmenter.project(128);
-    this.onMask?.(projected,{mask:new Uint8Array(result.mask),width:640,height:480,zoom:1});
-    this.report('tracking',result.guided?(this.segmenter.snapshot().recoveredPixels>0?'可见轮廓恢复中 · 调整姿态贴合虚线':'双手定位中 · 身体区域已排除'):this.segmenter.options.guided?'等待双手定位 · 身体不参与匹配':'真实差分成影 · 请在摄像头画面内调整手影');
+    const tracking=this.segmenter.snapshot();
+    const uncertain=result.guided&&tracking.observedHands===0;
+    this.onMask?.(projected,{mask:new Uint8Array(result.mask),width:640,height:480,zoom:1,uncertain});
+    this.report('tracking',uncertain?'正在重新定位手部':result.guided?(tracking.recoveredPixels>0?'可见轮廓恢复中 · 调整姿态贴合虚线':'双手定位中 · 身体区域已排除'):this.segmenter.options.guided?'等待双手定位 · 身体不参与匹配':'真实差分成影 · 请在摄像头画面内调整手影');
    }
    this.drawPreview();
    if(this.model&&!this.inferenceBusy&&!this.modelFailed&&now-this.lastInference>=110){
@@ -116,5 +118,5 @@ export class ShadowCamera{
   this.video.pause();this.video.srcObject=null;this.pixels=null;this.inferencePixels=null;this.segmenter.invalidate();this.segmenter.clearGuide();
   this.report('disconnected','摄像头未连接');
  }
- suspend(){if(this.segmenter.snapshot().calibrating)this.invalidate('采集已中断，请回到页面重新采集空背景');else this.segmenter.reset();}
+ suspend(){this.segmenter.clearGuide();if(this.segmenter.snapshot().calibrating)this.invalidate('采集已中断，请回到页面重新采集空背景');else this.segmenter.reset();}
 }

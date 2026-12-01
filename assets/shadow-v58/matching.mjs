@@ -13,17 +13,19 @@ export function normalizeMask(input,width,height,size=128){
 }
 export class ShadowSession{
  constructor({threshold=50,holdMs=2000}={}){this.threshold=threshold;this.holdMs=holdMs;this.reset();}
- reset(){this.score=0;this.heldMs=0;this.lastFrame=null;this.complete=false;this.paused=false;}
- update(score,now){
+ reset(){this.score=0;this.heldMs=0;this.lastFrame=null;this.lastFrameUncertain=false;this.complete=false;this.paused=false;}
+ update(score,now,{uncertain=false}={}){
   if(!Number.isFinite(score)||score<0||score>100||!Number.isFinite(now))throw new Error('Invalid match result');
   if(this.paused||this.complete)return this.snapshot();
   const continuous=this.lastFrame!==null&&now>=this.lastFrame&&now-this.lastFrame<=350;
-  const dt=continuous?Math.min(100,now-this.lastFrame):0;
-  if(score>=this.threshold)this.heldMs=(continuous?this.heldMs:0)+dt;else this.heldMs=0;
+  const dt=continuous&&!uncertain&&!this.lastFrameUncertain?Math.min(100,now-this.lastFrame):0;
+  if(!continuous)this.heldMs=0;
+  if(!uncertain)this.heldMs=score>=this.threshold?this.heldMs+dt:0;
+  this.lastFrameUncertain=uncertain;
   this.score=score;this.lastFrame=now;this.complete=this.heldMs>=this.holdMs;return this.snapshot();
  }
- stale(now){if(!this.complete&&this.lastFrame!==null&&now-this.lastFrame>350){this.score=0;this.heldMs=0;this.lastFrame=null;}return this.snapshot();}
- pause(value){this.paused=value;this.heldMs=0;this.lastFrame=null;}
+ stale(now){if(!this.complete&&this.lastFrame!==null&&now-this.lastFrame>350){this.score=0;this.heldMs=0;this.lastFrame=null;this.lastFrameUncertain=false;}return this.snapshot();}
+ pause(value){this.paused=value;this.heldMs=0;this.lastFrame=null;this.lastFrameUncertain=false;}
  snapshot(){return {score:this.score,heldMs:Math.min(this.holdMs,this.heldMs),complete:this.complete,paused:this.paused};}
 }
 export function contourLoops(mask,size=128){

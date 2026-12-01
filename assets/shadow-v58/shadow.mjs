@@ -1,8 +1,8 @@
 import {createFrameGate} from '../landing/render-budget.mjs?v=96';
-import {ShadowCamera} from '../shadow-v86/camera.mjs?v=108';
+import {ShadowCamera} from '../shadow-v86/camera.mjs?v=109';
 import {recordCompletion} from '../collection-v63/progress.mjs';
 import {SHADOW_LEVELS} from './levels.mjs?v=106';
-import {ShadowSession,overlapScore,normalizeMask,contourLoops,simplifyLoop} from './matching.mjs?v=106';
+import {ShadowSession,overlapScore,normalizeMask,contourLoops,simplifyLoop} from './matching.mjs?v=109';
 const $=id=>document.getElementById(id),params=new URLSearchParams(location.search),requested=Number(params.get('level')??0);
 const level=SHADOW_LEVELS[Number.isInteger(requested)&&requested>=0&&requested<SHADOW_LEVELS.length?requested:0];
 function fit(){document.documentElement.style.setProperty('--fit',Math.min(innerWidth/1672,innerHeight/941));$('landscapePrompt').hidden=!(innerWidth<innerHeight&&innerWidth<900&&matchMedia('(pointer:coarse)').matches);}
@@ -15,7 +15,7 @@ let target,targetPaths=[];
 try{const response=await fetch(level.mask);if(!response.ok)throw Error('Target missing');const data=await response.json();target=normalizeMask(data.mask,data.width,data.height);targetPaths=(data.paths||[]).map(path=>new Path2D(path));}catch(e){$('liveNote').textContent='目标影形加载失败，请刷新重试';throw e;}
 const loops=contourLoops(target).map(loop=>simplifyLoop(loop)),state=new ShadowSession(level);let actual=null,stream=null,demo=false,demoElapsed=0,lastTick=performance.now(),shown=false,artwork=level.artwork;
 function note(text){$('liveNote').textContent=text;}
-function updateHUD(){const s=state.snapshot();$('matchScore').innerHTML=Math.floor(s.score)+'<small>%</small>';$('matchFill').style.width=s.score+'%';$('holdFill').style.width=s.heldMs/level.holdMs*100+'%';$('holdText').textContent=(s.score>=level.threshold?'保持稳定':'等待影形')+' · '+(s.heldMs/1000).toFixed(1)+' / '+(level.holdMs/1000)+' 秒';document.body.dataset.score=String(Math.floor(s.score));document.body.dataset.status=s.complete?'complete':s.paused?'paused':'matching';}
+function updateHUD(){const s=state.snapshot();$('matchScore').innerHTML=Math.floor(s.score)+'<small>%</small>';$('matchFill').style.width=s.score+'%';$('holdFill').style.width=s.heldMs/level.holdMs*100+'%';$('holdText').textContent=(state.lastFrameUncertain?'重新定位':s.score>=level.threshold?'保持稳定':'等待影形')+' · '+(s.heldMs/1000).toFixed(1)+' / '+(level.holdMs/1000)+' 秒';document.body.dataset.score=String(Math.floor(s.score));document.body.dataset.status=s.complete?'complete':s.paused?'paused':'matching';}
 function draw(){
  ctx.clearRect(0,0,canvas.width,canvas.height);ctx.save();const scale=3.65;ctx.translate((canvas.width-128*scale)/2,(canvas.height-128*scale)/2);ctx.scale(scale,scale);
  if(liveProjection){ctx.save();ctx.translate(64+(liveProjection.offsetX||0),64+(liveProjection.offsetY||0));ctx.scale(liveProjection.zoom,liveProjection.zoom);ctx.globalAlpha=.33;ctx.filter="blur(.6px)";ctx.drawImage(liveCanvas,-64,-48,128,96);ctx.filter="none";ctx.globalAlpha=1;ctx.drawImage(liveCanvas,-64,-48,128,96);ctx.restore();}else if(actual){const image=maskCtx.createImageData(128,128);for(let i=0;i<actual.length;i++)if(actual[i]){image.data[i*4]=62;image.data[i*4+1]=35;image.data[i*4+2]=18;image.data[i*4+3]=190;}maskCtx.putImageData(image,0,0);ctx.imageSmoothingEnabled=true;ctx.shadowColor='#52311955';ctx.shadowBlur=1.6;ctx.drawImage(maskCanvas,0,0);ctx.shadowBlur=0;}
@@ -27,7 +27,7 @@ function paintArtwork(){const image=$('rewardImage'),pending=$('artworkPending')
 function finish(){if(shown)return;shown=true;draw();$('matchImage').src=canvas.toDataURL('image/png');$('resultScore').textContent=Math.floor(state.score)+'%';$('resultFill').style.width=state.score+'%';$('successSubtitle').textContent=level.name+' · '+(demo?'演示完成':'匹配成功');$('resultNotice').textContent=demo?'演示预览，不计入正式通关。':'影形已匹配，'+level.animal+'画卷已解锁。';
  if(!demo){recordCompletion('shadow',level.id,{score:state.score,holdMs:level.holdMs});try{const key='sunju-shadow-complete-v1',old=JSON.parse(localStorage.getItem(key)||'[]');localStorage.setItem(key,JSON.stringify([...new Set([...(Array.isArray(old)?old:[]),level.id])]));}catch{}}
  paintArtwork();$('successDialog').showModal();note(demo?'演示完成 · 可重新对影':'影形相合，画卷已解锁');}
-function submitScore(score,mask,projection=null){if(state.paused||state.complete)return state.snapshot();if(demo){stopDemo();state.reset();}actual=mask||null;liveProjection=projection;if(projection){liveImage.data.fill(0);for(let i=0;i<projection.mask.length;i++)if(projection.mask[i]){const j=i*4;liveImage.data[j]=36;liveImage.data[j+1]=34;liveImage.data[j+2]=31;liveImage.data[j+3]=255;}liveCtx.putImageData(liveImage,0,0);}state.update(score,performance.now());updateHUD();draw();if(state.complete)finish();else note(score>=level.threshold?'轮廓已贴合，保持手势稳定':'继续调整，让影子贴近白色虚线');return state.snapshot();}
+function submitScore(score,mask,projection=null){if(state.paused||state.complete)return state.snapshot();if(demo){stopDemo();state.reset();}actual=mask||null;liveProjection=projection;if(projection){liveImage.data.fill(0);for(let i=0;i<projection.mask.length;i++)if(projection.mask[i]){const j=i*4;liveImage.data[j]=36;liveImage.data[j+1]=34;liveImage.data[j+2]=31;liveImage.data[j+3]=255;}liveCtx.putImageData(liveImage,0,0);}state.update(score,performance.now(),{uncertain:projection?.uncertain});updateHUD();draw();if(state.complete)finish();else note(projection?.uncertain?'正在重新定位手部':score>=level.threshold?'轮廓已贴合，保持手势稳定':'继续调整，让影子贴近白色虚线');return state.snapshot();}
 function submitMask({mask,width=128,height=128,levelId=level.id,projection=null}={}){if(levelId!==level.id)return {ignored:true,reason:'different-level'};const normalized=normalizeMask(mask,width,height);return submitScore(overlapScore(target,normalized),normalized,projection);}
 function submitResult({score,mask=null,width=128,height=128,levelId=level.id}={}){if(levelId!==level.id)return {ignored:true,reason:'different-level'};if(!Number.isFinite(score)||score<0||score>100)throw Error('score must be between 0 and 100');return submitScore(score,mask?normalizeMask(mask,width,height):null);}
 function stopDemo(){demo=false;demoElapsed=0;$('demoBadge').hidden=true;$('demoButton').textContent='▷ 预览演示';document.body.dataset.demo='false';}
@@ -43,11 +43,11 @@ let cameraPending=false,editDrag=null;
 function cameraState(info){
  const online=camera.active,calibrating=info.phase==='calibrating';stream=camera.stream;
  $('cameraVideo').hidden=!online;$('cameraOverlay').hidden=!online;$('cameraEmpty').hidden=online;
- $('cameraDot').classList.toggle('connected',online);$('cameraState').textContent=online?(calibrating?'空背景采集中':info.guided?'双手已定位':info.backgroundReady?'真实手影 · 已连接':'等待双手定位'):'摄像头未连接';
+ $('cameraDot').classList.toggle('connected',online);$('cameraState').textContent=online?(calibrating?'空背景采集中':info.guided?(info.observedHands?'手部已定位':'正在重新定位'):info.backgroundReady?'真实手影 · 已连接':'等待双手定位'):'摄像头未连接';
  $('cameraButton').textContent=online?'断开摄像头':'连接摄像头';$('captureBackground').disabled=$('settingsCapture').disabled=!online||calibrating;
  $('captureBackground').textContent=calibrating?'采集中 · '+Math.ceil((1-info.progress)*3)+' 秒':info.backgroundReady?'重新采集空背景':'可选：采集空背景';$('captureFill').style.width=info.progress*100+'%';
  $('cameraNote').textContent=$('settingsCaptureStatus').textContent=info.message;
- $('shadowAssistStatus').textContent=camera.modelFailed?'双手定位不可用，请重新连接摄像头':info.guided?'定位 '+info.observedHands+' 只手'+(info.geometry?.recoveredHands?' · 正在恢复重叠轮廓':' · 已排除身体干扰'):online?'请把双手放入摄像头画面，等待定位':'连接后自动定位双手，无需先采集空背景。';
+ $('shadowAssistStatus').textContent=camera.modelFailed?'双手定位不可用，请重新连接摄像头':info.guided&&!info.observedHands?'正在重新定位手部':info.guided?'定位 '+info.observedHands+' 只手'+(info.geometry?.recoveredHands?' · 正在恢复重叠轮廓':' · 已排除身体干扰'):online?'请把双手放入摄像头画面，等待定位':'连接后自动定位双手，无需先采集空背景。';
  if(!demo&&!state.complete){$('projectionStatus').textContent=info.ready?'真实手影 · 调整位置与大小，贴合白色虚线':calibrating?'采集空背景 · 双手移出摄像头画面':online?'准备对影 · 双手伸入摄像头画面':'静候影来 · 连接摄像头后伸出双手';if(!info.ready)note(info.message);}
  if(!online&&!state.complete){state.reset();actual=null;liveProjection=null;updateHUD();draw();}
  document.body.dataset.recognition='shadow-v10-pixels-v86';document.body.dataset.cameraPhase=info.phase;
